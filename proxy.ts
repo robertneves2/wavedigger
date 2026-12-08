@@ -11,11 +11,38 @@ import {
   validateOrigin
 } from './lib/rate-limit';
 
-// First line of defense for all API routes. The routes themselves run the same
-// checks via guardRequest as a second layer; the two run in separate runtime
-// instances and do not share counter state.
 export function proxy(request: NextRequest) {
-  // Only apply to API routes
+  // 1. Verificação de Usuário e Senha (Basic Auth) para TODAS as rotas
+  const user = process.env.AUTH_USER;
+  const pass = process.env.AUTH_PASS;
+
+  if (user && pass) {
+    const basicAuth = request.headers.get('authorization');
+    let authorized = false;
+
+    if (basicAuth) {
+      try {
+        const authValue = basicAuth.split(' ')[1];
+        const [providedUser, providedPass] = atob(authValue).split(':');
+        if (providedUser === user && providedPass === pass) {
+          authorized = true;
+        }
+      } catch {
+        authorized = false;
+      }
+    }
+
+    if (!authorized) {
+      return new NextResponse('Acesso restrito', {
+        status: 401,
+        headers: {
+          'WWW-Authenticate': 'Basic realm="WaveDigger Protegido"',
+        },
+      });
+    }
+  }
+
+  // 2. A partir daqui, mantém a proteção original apenas para rotas /api/
   if (!request.nextUrl.pathname.startsWith('/api/')) {
     return NextResponse.next();
   }
@@ -24,17 +51,14 @@ export function proxy(request: NextRequest) {
   const now = Date.now();
   const userAgent = request.headers.get('user-agent') || '';
 
-  // Log suspicious user agents but don't block on them (to avoid false positives)
   const suspiciousPatterns = [
     /bot|crawler|spider|scraper|curl|wget|python-requests|postman/i,
-    /^$/ // Empty user agent
+    /^$/
   ];
   if (suspiciousPatterns.some(pattern => pattern.test(userAgent))) {
     console.log(`[Suspicious UA] IP ${ip} - ${request.method} ${request.nextUrl.pathname} - User-Agent: ${userAgent}`);
   }
 
-  // Browser-only policy: the request must originate from a page served by this
-  // same host (production domain, preview deployment, or localhost dev)
   if (!validateOrigin(request)) {
     console.log(`[Invalid Origin] Blocked IP ${ip} - ${request.method} ${request.nextUrl.pathname} - Origin: ${request.headers.get('origin') || 'none'} - Referer: ${request.headers.get('referer') || 'none'}`);
     const error: SearchError = {
@@ -44,12 +68,10 @@ export function proxy(request: NextRequest) {
     return NextResponse.json({ error }, { status: 403 });
   }
 
-  // Cleanup expired data periodically
-  if (Math.random() < 0.01) { // 1% chance to cleanup
+  if (Math.random() < 0.01) {
     cleanupExpiredData();
   }
 
-  // Check if IP is blocked
   if (isIPBlocked(ip)) {
     console.log(`[Blocked IP] ${ip} attempted to access ${request.nextUrl.pathname}`);
     const blockExpiry = blockedIPs.get(ip) ?? now;
@@ -63,7 +85,6 @@ export function proxy(request: NextRequest) {
     );
   }
 
-  // Get or create request count data for this IP
   let ipData = ipRequestCounts.get(ip);
   if (!ipData || ipData.resetTime < now) {
     ipData = {
@@ -74,10 +95,8 @@ export function proxy(request: NextRequest) {
     ipRequestCounts.set(ip, ipData);
   }
 
-  // Increment request count
   ipData.count++;
 
-  // Check rate limit
   if (ipData.count > RATE_LIMIT_CONFIG.MAX_REQUESTS_PER_WINDOW) {
     console.log(`[Rate Limit] IP ${ip} exceeded limit: ${ipData.count} requests`);
     const error: SearchError = {
@@ -100,14 +119,10 @@ export function proxy(request: NextRequest) {
 
   const response = NextResponse.next();
 
-  // Add rate limit headers to response
   response.headers.set('X-RateLimit-Limit', String(RATE_LIMIT_CONFIG.MAX_REQUESTS_PER_WINDOW));
   response.headers.set('X-RateLimit-Remaining', String(RATE_LIMIT_CONFIG.MAX_REQUESTS_PER_WINDOW - ipData.count));
   response.headers.set('X-RateLimit-Reset', String(ipData.resetTime));
 
-  // Security headers for API routes. No Access-Control-Allow-Origin headers:
-  // cross-origin browser callers are rejected by policy, and same-origin
-  // requests do not need CORS
   response.headers.set('X-Content-Type-Options', 'nosniff');
   response.headers.set('X-Frame-Options', 'DENY');
   response.headers.set('X-XSS-Protection', '1; mode=block');
@@ -117,8 +132,9 @@ export function proxy(request: NextRequest) {
   return response;
 }
 
+// 3. Atualizado para interceptar todas as páginas e rotas (exceto arquivos internos do Next.js)
 export const config = {
   matcher: [
-    '/api/:path*',
+    '/((?!_next/static|_next/image|favicon.ico).*)',
   ],
 };

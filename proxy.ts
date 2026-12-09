@@ -12,11 +12,16 @@ import {
 } from './lib/rate-limit';
 
 export function proxy(request: NextRequest) {
-  // 1. Verificação de Usuário e Senha (Basic Auth) para TODAS as rotas
   const user = process.env.AUTH_USER;
   const pass = process.env.AUTH_PASS;
+  const apiKey = process.env.API_SECRET_KEY;
 
-  if (user && pass) {
+  // Verifica se foi passada uma chave válida via ?key=... na URL
+  const providedKey = request.nextUrl.searchParams.get('key');
+  const hasValidKey = Boolean(apiKey && providedKey === apiKey);
+
+  // 1. Se tiver proteção configurada e NÃO tiver passado a ?key= válida, exige Basic Auth
+  if ((user && pass) && !hasValidKey) {
     const basicAuth = request.headers.get('authorization');
     let authorized = false;
 
@@ -55,11 +60,13 @@ export function proxy(request: NextRequest) {
     /bot|crawler|spider|scraper|curl|wget|python-requests|postman/i,
     /^$/
   ];
-  if (suspiciousPatterns.some(pattern => pattern.test(userAgent))) {
+  // Só registra User-Agent de script se não estiver usando a chave autorizada
+  if (!hasValidKey && suspiciousPatterns.some(pattern => pattern.test(userAgent))) {
     console.log(`[Suspicious UA] IP ${ip} - ${request.method} ${request.nextUrl.pathname} - User-Agent: ${userAgent}`);
   }
 
-  if (!validateOrigin(request)) {
+  // Libera chamadas diretas de script na /api/ se estiverem com a ?key= válida
+  if (!hasValidKey && !validateOrigin(request)) {
     console.log(`[Invalid Origin] Blocked IP ${ip} - ${request.method} ${request.nextUrl.pathname} - Origin: ${request.headers.get('origin') || 'none'} - Referer: ${request.headers.get('referer') || 'none'}`);
     const error: SearchError = {
       type: 'INVALID_REQUEST',
@@ -132,7 +139,6 @@ export function proxy(request: NextRequest) {
   return response;
 }
 
-// 3. Atualizado para interceptar todas as páginas e rotas (exceto arquivos internos do Next.js)
 export const config = {
   matcher: [
     '/((?!_next/static|_next/image|favicon.ico).*)',
